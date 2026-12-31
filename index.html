@@ -30,6 +30,16 @@
   #drop { display: none; position: fixed; inset: 0; background: rgba(40, 90, 150, .35); border: 3px dashed #7fb4ff;
           align-items: center; justify-content: center; font-size: 22px; pointer-events: none; }
   #drop.show { display: flex; }
+  #sum { display: none; color: #cfe3ff; margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+  #panel.min #steps, #panel.min #info, #panel.min #hint { display: none; }
+  #panel.min #sum { display: block; }
+  #panel.min { padding: 8px 12px; }
+  @media (max-width: 600px) {
+    #panel { left: 8px; right: 8px; top: 8px; max-width: none; padding: 8px 10px; font-size: 12px; }
+    #panel h1 { font-size: 12px; }
+    #hint { display: none; }
+    button { padding: 8px 12px; }          /* 손가락으로 누르기 쉽게 */
+  }
 </style>
 </head>
 <body>
@@ -38,6 +48,7 @@
 
 <div id="panel">
   <h1>Gaussian Splat Viewer</h1>
+  <div id="sum"></div>
   <ul id="steps">
     <li id="s1">라이브러리 불러오기</li>
     <li id="s2">렌더러 넣기</li>
@@ -56,6 +67,7 @@
   <div id="buttons">
     <button id="flip">위아래 뒤집기</button>
     <button id="fit">카메라 맞추기</button>
+    <button id="fold">정보 접기</button>
   </div>
   <div id="hint">파일을 화면에 끌어다 놓으면 바꿔 볼 수 있습니다. 시점은 그대로 유지됩니다.</div>
   <div id="error"></div>
@@ -142,7 +154,10 @@ function fit() {
   const size = box.getSize(new THREE.Vector3());
   const r = size.length() / 2;
   controls.target.copy(c);
-  camera.position.copy(c).add(new THREE.Vector3(0, r * 0.25, r * 1.6));
+  // 가로·세로 화각 중 좁은 쪽에 맞춰 거리를 정한다 (폰 세로 화면에서도 장면 전체가 들어오게)
+  const vf = camera.fov * Math.PI / 180, hf = 2 * Math.atan(Math.tan(vf / 2) * camera.aspect);
+  const dist = r / Math.sin(Math.min(vf, hf) / 2) * 0.74;
+  camera.position.copy(c).add(new THREE.Vector3(0, dist * 0.16, dist));
   camera.near = Math.max(r / 1000, 0.001);
   camera.far = r * 100;
   camera.updateProjectionMatrix();
@@ -170,6 +185,7 @@ async function show(name, bytes, readSec, firstLoad) {
     if (!n) throw new Error("알갱이가 0개입니다");
     $("i-decode").textContent = `${((performance.now() - t0) / 1000).toFixed(2)} 초`;
     $("i-count").textContent = n.toLocaleString("ko-KR") + " 개";
+    $("sum").textContent = `${name} · ${(bytes.length / 1048576).toFixed(1)}MB · 알갱이 ${n.toLocaleString("ko-KR")}개 · 풀기 ${$("i-decode").textContent}`;
     mark("s4", "ok");
   } catch (e) {
     mark("s4", "bad");
@@ -224,11 +240,17 @@ addEventListener("drop", async e => {
   if (f) await loadFile(f);
 });
 
+function fold(on) {
+  $("panel").classList.toggle("min", on);
+  $("fold").textContent = on ? "정보 펼치기" : "정보 접기";
+}
+$("fold").onclick = () => fold(!$("panel").classList.contains("min"));
 $("flip").onclick = () => { flipped = !flipped; if (mesh) { mesh.rotation.x = flipped ? Math.PI : 0; fit(); } };
 $("fit").onclick = () => mesh && fit();
 
 const first = new URLSearchParams(location.search).get("f") || SPLAT_FILE;
-await loadUrl(first, true);
+const loaded = await loadUrl(first, true);
+if (loaded && innerWidth <= 600) fold(true);   // 좁은 화면(폰)에서는 로딩이 끝나면 정보를 접어 장면이 보이게
 
 window.viewer = { THREE, SPARK, scene, camera, controls, renderer, spark, get mesh() { return mesh; }, fit, measure, show, loadUrl, loadFile };
 </script>
