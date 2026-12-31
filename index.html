@@ -19,17 +19,22 @@
   #steps li.bad { color: #ff7b7b; } #steps li.bad::before { content: "✕"; }
   #info { margin-top: 8px; padding-top: 8px; border-top: 1px solid #2a3644; display: grid;
           grid-template-columns: auto 1fr; gap: 2px 12px; }
-  #info dt { color: #8b98a8; } #info dd { margin: 0; font-variant-numeric: tabular-nums; }
-  #buttons { margin-top: 10px; display: flex; gap: 6px; }
+  #info dt { color: #8b98a8; } #info dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-all; }
+  #buttons { margin-top: 10px; display: flex; gap: 6px; flex-wrap: wrap; }
   button { background: #1b2735; color: #dfe6ee; border: 1px solid #34465a; border-radius: 6px; padding: 5px 10px;
            cursor: pointer; font: inherit; }
   button:hover { background: #26384c; }
+  #hint { margin-top: 8px; color: #8b98a8; font-size: 12px; }
   #error { display: none; margin-top: 8px; color: #ff9a9a; white-space: pre-wrap; }
   #error.show { display: block; }
+  #drop { display: none; position: fixed; inset: 0; background: rgba(40, 90, 150, .35); border: 3px dashed #7fb4ff;
+          align-items: center; justify-content: center; font-size: 22px; pointer-events: none; }
+  #drop.show { display: flex; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="drop">여기에 놓으면 불러옵니다 (.sog .spz .ply .compressed.ply .splat)</div>
 
 <div id="panel">
   <h1>Gaussian Splat Viewer</h1>
@@ -42,14 +47,17 @@
   </ul>
   <dl id="info">
     <dt>파일</dt><dd id="i-file">-</dd>
+    <dt>형식 이름</dt><dd id="i-type">-</dd>
     <dt>파일 크기</dt><dd id="i-size">-</dd>
     <dt>받은 시간</dt><dd id="i-time">-</dd>
+    <dt>푸는 시간</dt><dd id="i-decode">-</dd>
     <dt>알갱이 개수</dt><dd id="i-count">-</dd>
   </dl>
   <div id="buttons">
     <button id="flip">위아래 뒤집기</button>
     <button id="fit">카메라 맞추기</button>
   </div>
+  <div id="hint">파일을 화면에 끌어다 놓으면 바꿔 볼 수 있습니다. 시점은 그대로 유지됩니다.</div>
   <div id="error"></div>
 </div>
 
@@ -63,13 +71,25 @@
 
 <script type="module">
 /* ============ 여기서 파일 이름을 바꿉니다 ============ */
-const SPLAT_FILE = "scene.sog";
+const SPLAT_FILE = "scene.sog";    // 주소 뒤에 ?f=다른파일 을 붙이면 그 파일을 대신 엽니다
 /* =================================================== */
 
 const $ = id => document.getElementById(id);
 const mark = (id, cls) => { $(id).className = cls; };
-const fail = msg => { const e = $("error"); e.classList.add("show"); e.textContent += (e.textContent ? "\n" : "") + msg; };
+const fail = msg => { const e = $("error"); e.classList.add("show"); e.textContent = msg; };
+const clearFail = () => { const e = $("error"); e.classList.remove("show"); e.textContent = ""; };
 addEventListener("unhandledrejection", e => fail("오류: " + (e.reason?.message || e.reason)));
+
+// 파일 이름 -> Spark 형식 이름. .compressed.ply 는 ply 읽기가 알아서 처리한다.
+function typeOf(name) {
+  const n = name.toLowerCase();
+  if (n.endsWith(".sog")) return "pcsogszip";   // 확장자와 Spark 안쪽 이름이 다르다
+  if (n.endsWith(".spz")) return "spz";
+  if (n.endsWith(".ply")) return "ply";          // .compressed.ply 포함
+  if (n.endsWith(".splat")) return "splat";
+  if (n.endsWith(".ksplat")) return "ksplat";
+  return null;
+}
 
 // 1. 라이브러리
 let THREE, OrbitControls, SPARK;
@@ -92,7 +112,7 @@ const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0b0f14);
 const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 1000);
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.enableDamping = true;   // 감쇠
+controls.enableDamping = true;
 mark("s2", "run");
 const spark = new SPARK.SparkRenderer({ renderer });
 scene.add(spark);
@@ -106,54 +126,15 @@ function resize() {
 addEventListener("resize", resize); resize();
 renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
 
-// 3. 파일 받기
-$("i-file").textContent = SPLAT_FILE;
-mark("s3", "run");
-let bytes;
-try {
-  const t0 = performance.now();
-  const res = await fetch(SPLAT_FILE);
-  if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
-  bytes = new Uint8Array(await res.arrayBuffer());
-  $("i-size").textContent = `${(bytes.length / 1048576).toFixed(1)} MB (${bytes.length.toLocaleString("ko-KR")} 바이트)`;
-  $("i-time").textContent = `${((performance.now() - t0) / 1000).toFixed(2)} 초`;
-  mark("s3", "ok");
-} catch (e) {
-  mark("s3", "bad");
-  fail(`"${SPLAT_FILE}" 를 받지 못했습니다: ${e?.message ?? e}\n` +
-       "파일이 이 페이지와 같은 폴더에 있는지, file:// 가 아니라 로컬 서버(http://)로 열었는지 확인하세요.");
-  throw e;
-}
-
-// 4. 알갱이로 풀기 (.sog 의 Spark 형식 이름은 pcsogszip)
-const TYPE_OF = { sog: "pcsogszip", ply: "ply", splat: "splat", spz: "spz", ksplat: "ksplat" };
-let mesh;
-mark("s4", "run");
-try {
-  const ext = SPLAT_FILE.split(".").pop().toLowerCase();
-  if (!TYPE_OF[ext]) throw new Error("지원하지 않는 확장자: ." + ext);
-  mesh = new SPARK.SplatMesh({ fileBytes: bytes, fileType: TYPE_OF[ext] });
-  scene.add(mesh);
-  await mesh.initialized;
-  const n = mesh.packedSplats?.numSplats ?? mesh.numSplats ?? 0;
-  if (!n) throw new Error("알갱이가 0개입니다");
-  $("i-count").textContent = n.toLocaleString("ko-KR") + " 개";
-  mark("s4", "ok");
-} catch (e) {
-  mark("s4", "bad");
-  fail("알갱이로 풀지 못했습니다: " + (e?.message ?? e));
-  throw e;
-}
-
 // 5. 크기 재기 (Box3.setFromObject 는 SplatMesh 에서 빈 상자를 주므로 Spark 의 getBoundingBox 사용)
+let mesh = null, flipped = false;
 function measure() {
   let box = null;
   try { box = mesh.getBoundingBox(true); } catch (e) {}
   if (!box || box.isEmpty()) return null;
   mesh.updateMatrixWorld(true);
-  return box.clone().applyMatrix4(mesh.matrixWorld);   // 뒤집기까지 반영한 세계 좌표 상자
+  return box.clone().applyMatrix4(mesh.matrixWorld);
 }
-
 function fit() {
   const box = measure();
   if (!box) { mark("s5", "bad"); fail("장면 크기를 재지 못했습니다."); return; }
@@ -169,15 +150,87 @@ function fit() {
   $("s5").textContent = `크기 재기 (${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}, 반지름 ${r.toFixed(2)})`;
   mark("s5", "ok");
 }
-mark("s5", "run");
-fit();
 
-// 위아래 뒤집기: x 축으로 180도 돌린다 (y, z 부호 반전)
-let flipped = false;
-$("flip").onclick = () => { flipped = !flipped; mesh.rotation.x = flipped ? Math.PI : 0; fit(); };
-$("fit").onclick = fit;
+// 4~5. 알갱이로 풀고 장면에 넣는다. 처음 한 번만 카메라를 맞추고, 이후에는 시점을 그대로 둔다.
+async function show(name, bytes, readSec, firstLoad) {
+  const fileType = typeOf(name);
+  $("i-file").textContent = name;
+  $("i-type").textContent = fileType ?? "-";
+  $("i-size").textContent = `${(bytes.length / 1048576).toFixed(1)} MB (${bytes.length.toLocaleString("ko-KR")} 바이트)`;
+  $("i-time").textContent = `${readSec.toFixed(2)} 초`;
+  $("i-decode").textContent = $("i-count").textContent = "-";
+  mark("s4", "run");
+  let next;
+  try {
+    if (!fileType) throw new Error("지원하지 않는 확장자입니다: " + name);
+    const t0 = performance.now();
+    next = new SPARK.SplatMesh({ fileBytes: bytes, fileType });
+    await next.initialized;
+    const n = next.packedSplats?.numSplats ?? next.numSplats ?? 0;
+    if (!n) throw new Error("알갱이가 0개입니다");
+    $("i-decode").textContent = `${((performance.now() - t0) / 1000).toFixed(2)} 초`;
+    $("i-count").textContent = n.toLocaleString("ko-KR") + " 개";
+    mark("s4", "ok");
+  } catch (e) {
+    mark("s4", "bad");
+    fail(`"${name}" 을 알갱이로 풀지 못했습니다: ${e?.message ?? e}`);
+    try { next?.dispose?.(); } catch (_) {}
+    return false;
+  }
+  if (mesh) { scene.remove(mesh); try { mesh.dispose(); } catch (_) {} }
+  mesh = next;
+  mesh.rotation.x = flipped ? Math.PI : 0;
+  scene.add(mesh);
+  if (firstLoad) { mark("s5", "run"); fit(); }
+  return true;
+}
 
-window.viewer = { THREE, SPARK, scene, camera, controls, renderer, spark, mesh, fit, measure };
+// 3. 파일 받기 (주소로)
+async function loadUrl(url, firstLoad) {
+  clearFail(); mark("s3", "run");
+  try {
+    const t0 = performance.now();
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`서버 응답 ${res.status}`);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    const sec = (performance.now() - t0) / 1000;
+    mark("s3", "ok");
+    return show(decodeURIComponent(url.split("?")[0].split("/").pop()), bytes, sec, firstLoad);
+  } catch (e) {
+    mark("s3", "bad");
+    fail(`"${url}" 를 받지 못했습니다: ${e?.message ?? e}\n` +
+         "파일이 이 페이지와 같은 폴더에 있는지, file:// 가 아니라 http(s):// 로 열었는지 확인하세요.");
+    return false;
+  }
+}
+
+// 3. 파일 받기 (끌어다 놓기)
+async function loadFile(file) {
+  clearFail(); mark("s3", "run");
+  const t0 = performance.now();
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const sec = (performance.now() - t0) / 1000;
+  mark("s3", "ok");
+  return show(file.name, bytes, sec, !mesh);
+}
+
+let depth = 0;
+addEventListener("dragenter", e => { e.preventDefault(); depth++; $("drop").classList.add("show"); });
+addEventListener("dragleave", e => { e.preventDefault(); if (--depth <= 0) { depth = 0; $("drop").classList.remove("show"); } });
+addEventListener("dragover", e => e.preventDefault());
+addEventListener("drop", async e => {
+  e.preventDefault(); depth = 0; $("drop").classList.remove("show");
+  const f = e.dataTransfer?.files?.[0];
+  if (f) await loadFile(f);
+});
+
+$("flip").onclick = () => { flipped = !flipped; if (mesh) { mesh.rotation.x = flipped ? Math.PI : 0; fit(); } };
+$("fit").onclick = () => mesh && fit();
+
+const first = new URLSearchParams(location.search).get("f") || SPLAT_FILE;
+await loadUrl(first, true);
+
+window.viewer = { THREE, SPARK, scene, camera, controls, renderer, spark, get mesh() { return mesh; }, fit, measure, show, loadUrl, loadFile };
 </script>
 </body>
 </html>
